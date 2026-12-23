@@ -1,0 +1,17 @@
+{
+  "name": "meetingroom",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "electron/main.mjs",
+  "description": "Independent multi-AI discussion room, consensus spec synthesizer, and coding-agent handoff desktop client.",
+  "scripts": {
+    "start": "electron .",
+    "mock": "electron . --mock",
+    "server": "node server.mjs",
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "devDependencies": {
+    "electron": "^41.1.0"
+  }
+}

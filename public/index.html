@@ -1,0 +1,433 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MeetingRoom · 独立多 AI 研讨室</title>
+  <link rel="icon" type="image/png" href="/icon.png" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="titlebar hidden" id="desktopTitlebar">
+    <div class="titlebar-left">
+      <img src="/icon.png" alt="MR" class="titlebar-icon" />
+      <span class="titlebar-brand">MeetingRoom</span>
+      <span class="titlebar-sep">·</span>
+      <span class="titlebar-room" id="titlebarRoom">独立多 AI 研讨室</span>
+    </div>
+  </div>
+
+  <div class="app" id="appRoot">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <img class="brand-logo-img" src="/icon.png" alt="MeetingRoom" />
+        <div class="brand-text">
+          <div class="brand-title">MeetingRoom</div>
+          <div class="brand-ornament" id="modeBadge" aria-hidden="true">
+            <svg viewBox="0 0 156 14" width="156" height="14" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path d="M2 7 C 16 1, 28 13, 42 7 C 56 1, 68 13, 82 7 C 96 1, 108 13, 122 7 C 134 2, 144 10, 154 7" stroke="url(#mrRibbon)" stroke-width="1.2" stroke-linecap="round" opacity="0.65"/>
+              <path d="M22 4 L23.3 6.2 L25.5 7 L23.3 7.8 L22 10 L20.7 7.8 L18.5 7 L20.7 6.2 Z" fill="#a5b4fc" opacity="0.72"/>
+              <circle cx="62" cy="7" r="1.4" fill="#c4b5fd" opacity="0.7"/>
+              <path d="M102 3.8 L103.4 6.1 L105.8 7 L103.4 7.9 L102 10.2 L100.6 7.9 L98.2 7 L100.6 6.1 Z" fill="#fcd34d" opacity="0.68"/>
+              <circle cx="138" cy="7" r="1.3" fill="#93c5fd" opacity="0.65"/>
+              <defs>
+                <linearGradient id="mrRibbon" x1="2" y1="7" x2="154" y2="7" gradientUnits="userSpaceOnUse">
+                  <stop stop-color="#818cf8" stop-opacity="0.15"/>
+                  <stop offset="0.35" stop-color="#a5b4fc" stop-opacity="0.85"/>
+                  <stop offset="0.7" stop-color="#c084fc" stop-opacity="0.8"/>
+                  <stop offset="1" stop-color="#fcd34d" stop-opacity="0.18"/>
+                </linearGradient>
+              </defs>
+            </svg>
+          </div>
+        </div>
+      </div>
+
+      <div class="sidebar-actions">
+        <button class="btn primary full" id="btnNewRoom">+ 新建研讨议题</button>
+      </div>
+
+      <div class="category-bar hidden" id="categoryBar"></div>
+      <div class="room-list" id="roomList"></div>
+
+      <div class="sidebar-footer">
+        <button class="btn ghost full" id="btnOpenSettings">全局 API 设置</button>
+      </div>
+    </aside>
+
+    <div class="resizer" id="sidebarResizer" title="拖拽调整会话列表宽度（双击重置）"></div>
+
+    <main class="main" id="mainArea">
+      <div class="empty-state" id="emptyState">
+        <h2>欢迎来到 MeetingRoom</h2>
+        <p>把讨论对象与执行工作区彻底解耦。新建一个议题，绑定目标本地仓库，让多个 AI 读代码对撞并沉淀可执行规格。</p>
+        <button class="btn primary" id="btnEmptyNew">+ 新建第一个研讨议题</button>
+      </div>
+
+      <div class="workspace-view hidden" id="roomView">
+        <header class="room-header">
+          <div class="room-header-top">
+            <input class="title-input" id="roomTitle" placeholder="输入议题标题..." />
+            <div class="header-controls">
+              <select class="status-select skill-select" id="roomSkill" title="切换当前议题的研讨 Skill 模板" aria-label="研讨 Skill"></select>
+              <select class="status-select" id="roomStatus" title="议题真实状态" aria-label="议题状态">
+                <option value="discussing">讨论中</option>
+                <option value="spec_ready">共识已定稿（未实施）</option>
+                <option value="implementing">实施中</option>
+                <option value="verified">已验收</option>
+              </select>
+              <button class="btn ghost small" id="btnToggleParticipants">参会 AI</button>
+              <button class="btn ghost small" id="btnToggleSpec">共识规格 <span class="badge-num" id="specBadge">0</span></button>
+              <button class="btn danger-ghost small" id="btnDeleteRoom" title="删除此议题">删除</button>
+            </div>
+          </div>
+
+          <div class="workspace-bar">
+            <span class="ws-label">目标工作区</span>
+            <input class="ws-input" id="roomWorkspace" placeholder="可选：本地仓库绝对路径，例如 D:\GitWarehouse\WYGameFactory（留空为纯方案讨论）" />
+            <button class="btn small ghost hidden" id="btnPickWorkspace">选择目录…</button>
+            <button class="btn small" id="btnSaveWorkspace">应用目录</button>
+            <button class="btn small ghost" id="btnRefreshGit" title="检查工作区 Git 变更状态">刷新 Git</button>
+            <div class="git-badge" id="gitBadge">未绑定目录</div>
+          </div>
+
+          <div class="participants-panel hidden" id="participantsPanel">
+            <div class="participant-card">
+              <div class="p-title">主方案 AI（Primary）</div>
+              <div class="p-grid">
+                <label>引擎
+                  <select id="p1Provider"></select>
+                </label>
+                <label>模型
+                  <select id="p1ModelSelect"></select>
+                  <input id="p1ModelCustom" class="hidden" placeholder="输入自定义模型 ID" style="margin-top:4px;" />
+                </label>
+                <label>角色名
+                  <input id="p1RoleName" placeholder="如：主方案架构师" />
+                </label>
+                <label>自定义 Base URL（可选）
+                  <input id="p1BaseUrl" placeholder="仅 OpenAI/Ollama/WorkBuddy" />
+                </label>
+              </div>
+              <label class="p-prompt">角色职责
+                <textarea id="p1RolePrompt" rows="2"></textarea>
+              </label>
+            </div>
+
+            <div class="participant-card">
+              <div class="p-title">审查 / 挑刺 AI（Peer）</div>
+              <div class="p-grid">
+                <label>引擎
+                  <select id="p2Provider"></select>
+                </label>
+                <label>模型
+                  <select id="p2ModelSelect"></select>
+                  <input id="p2ModelCustom" class="hidden" placeholder="输入自定义模型 ID" style="margin-top:4px;" />
+                </label>
+                <label>角色名
+                  <input id="p2RoleName" placeholder="如：挑刺与风险审查者" />
+                </label>
+                <label>自定义 Base URL（可选）
+                  <input id="p2BaseUrl" placeholder="仅 OpenAI/Ollama/WorkBuddy" />
+                </label>
+              </div>
+              <label class="p-prompt">角色职责
+                <textarea id="p2RolePrompt" rows="2"></textarea>
+              </label>
+            </div>
+
+            <div class="participant-card judge-card">
+              <div class="p-title">⚖️ 裁判 / 总结 AI（Judge · 按需出场，不参与每轮对撞）</div>
+              <div class="p-grid">
+                <label>引擎
+                  <select id="p3Provider"></select>
+                </label>
+                <label>模型
+                  <select id="p3ModelSelect"></select>
+                  <input id="p3ModelCustom" class="hidden" placeholder="输入自定义模型 ID" style="margin-top:4px;" />
+                </label>
+                <label>角色名
+                  <input id="p3RoleName" placeholder="如：中立裁判与总结者" />
+                </label>
+                <label>自定义 Base URL（可选）
+                  <input id="p3BaseUrl" placeholder="仅 OpenAI/Ollama/WorkBuddy" />
+                </label>
+              </div>
+              <label class="p-prompt">角色职责
+                <textarea id="p3RolePrompt" rows="2"></textarea>
+              </label>
+            </div>
+
+            <div class="p-actions">
+              <span class="dirty-hint hidden" id="participantsDirtyHint">检测到未保存的参会配置修改</span>
+              <button class="btn primary small" id="btnSaveParticipants">保存参会配置</button>
+            </div>
+          </div>
+        </header>
+
+        <div class="room-body">
+          <section class="chat-pane">
+            <div class="stage-bar" id="stageBar"></div>
+            <div class="messages-area">
+              <div class="messages" id="messages"></div>
+              <button type="button" class="scroll-bottom-btn hidden" id="btnScrollBottom">↓ 回到底部</button>
+            </div>
+
+            <div class="composer" id="composerBox">
+              <canvas class="composer-fx-canvas" id="composerFxCanvas" aria-hidden="true"></canvas>
+              <div class="pending-images" id="pendingImages"></div>
+              <textarea id="msgInput" rows="3" placeholder="输入议题、反馈或评审问题（支持 Ctrl+V 粘贴截图；Ctrl+Enter 发送）..."></textarea>
+              <div class="composer-bar">
+                <div class="composer-left">
+                  <label class="btn small ghost upload-btn">
+                    + 附带截图
+                    <input type="file" id="fileInput" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden />
+                  </label>
+                  <span class="image-count-hint hidden" id="imageCountHint"></span>
+                  <select id="targetSelect" class="target-select">
+                    <option value="both">双 AI 依次发言（主方案 → 挑刺审查）</option>
+                    <option value="primary">仅主方案 AI 发言</option>
+                    <option value="peer">仅审查 AI 发言</option>
+                    <option value="judge">仅裁判总结 AI 发言</option>
+                  </select>
+                  <select id="composerFxSelect" class="target-select fx-select" title="切换输入框氛围粒子特效" aria-label="输入框氛围特效">
+                    <option value="snow">❄️ 落雪花</option>
+                    <option value="petals">🌸 落花瓣</option>
+                    <option value="rain">🌧️ 落雨点</option>
+                    <option value="stardust">✨ 萤火星尘</option>
+                    <option value="none">○ 无特效</option>
+                  </select>
+                </div>
+                <div class="composer-right">
+                  <div class="judge-menu-wrap">
+                    <button class="btn judge small" id="btnJudgeBrief" type="button" title="按需召唤裁判 AI，选择总结范围">⚖️ 裁判总结 ▾</button>
+                    <div class="judge-menu hidden" id="judgeMenu" role="menu">
+                      <button class="ctx-item" data-brief-scope="latest" type="button"><span class="ctx-ico">⚡</span><span>总结最近一条</span></button>
+                      <button class="ctx-item" data-brief-scope="picked" type="button"><span class="ctx-ico">☑️</span><span>挑几条总结…</span></button>
+                      <button class="ctx-item" data-brief-scope="all" type="button"><span class="ctx-ico">📋</span><span>一键总结全部</span></button>
+                    </div>
+                  </div>
+                  <button class="btn accent small" id="btnDebateRound" title="无需打字，让双 AI 围绕上一轮异议继续对撞 1 轮">再对撞 1 轮</button>
+                  <button class="btn primary" id="btnSend">发送发言</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <div class="resizer" id="specResizer" title="拖拽调整宽度"></div>
+
+          <aside class="spec-pane" id="specPane">
+            <div class="spec-header">
+              <div>
+                <div class="spec-title">任务单与规格（Tasks &amp; Spec）</div>
+                <div class="spec-sub">
+                  <span id="decisionSummary">已勾选 0 条共识</span>
+                  <span class="spec-dirty-tag hidden" id="specDirtyTag">· 未保存修改</span>
+                </div>
+              </div>
+              <button class="btn accent small" id="btnSynthesize">提炼执行规格</button>
+            </div>
+
+            <div class="task-strip" id="taskStrip">
+              <div class="task-tabs" id="taskTabs"></div>
+              <button class="btn small ghost task-new-btn" id="btnNewTask" type="button" title="新建独立增量任务单（避免重复执行已完成规格）">+ 新任务</button>
+            </div>
+            <div class="active-task-bar hidden" id="activeTaskBar">
+              <span class="active-task-name" id="activeTaskName"></span>
+              <select class="task-status-select" id="activeTaskStatus" aria-label="当前任务状态">
+                <option value="todo">待实施</option>
+                <option value="running">实施中</option>
+                <option value="reviewing">待验收</option>
+                <option value="done">已完成</option>
+              </select>
+              <button class="btn small ghost task-del-btn" id="btnDeleteTask" type="button" title="删除当前任务单">✕</button>
+            </div>
+
+            <div class="decision-panel" id="decisionPanel">
+              <div class="decision-panel-head">
+                <div class="decision-tabs">
+                  <button type="button" class="decision-tab active" id="tabDecSelected" data-mode="selected">已选共识 <span id="tabDecSelectedNum">0</span></button>
+                  <button type="button" class="decision-tab" id="tabDecAll" data-mode="all">全部发言 <span id="tabDecAllNum">0</span></button>
+                </div>
+                <button type="button" class="decision-collapse-btn" id="btnToggleDecisionList" title="折叠/展开共识清单">▾</button>
+              </div>
+              <div class="decision-list" id="decisionList"></div>
+            </div>
+
+            <textarea class="spec-editor" id="specEditor" placeholder="在左侧勾选 AI 发言为「共识」，然后点击「提炼执行规格」，这里会生成可直接交给 Coding Agent 实施的标准 Markdown Spec..."></textarea>
+
+            <div class="spec-actions">
+              <button class="btn small ghost" id="btnSaveSpecDraft">保存草稿</button>
+              <button class="btn small primary" id="btnSaveSpecDisk">落盘到工作区 docs/specs/</button>
+              <button class="btn small accent" id="btnCopyHandoff">复制交接 Prompt</button>
+              <button class="btn small ghost hidden" id="btnRevealSpec">打开所在目录</button>
+            </div>
+
+            <div class="dispatch-box">
+              <div class="dispatch-head">
+                <span class="dispatch-title">🚀 派发 AI 直接实施</span>
+                <span class="dispatch-hint">可写模式 · 自动落盘并改代码</span>
+              </div>
+              <select class="dispatch-select" id="dispatchExecutor"></select>
+              <input class="dispatch-note" id="dispatchNote" placeholder="可选补充要求，例如：先只落地 P0 改动并跑单元测试..." />
+              <button class="btn dispatch full" id="btnDispatchSpec" type="button">🚀 立即派发给选中 AI 实施</button>
+            </div>
+
+            <div class="spec-meta" id="specMeta"></div>
+          </aside>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- 新建议题弹窗 -->
+  <dialog class="modal-card" id="newRoomModal" closedby="any" aria-labelledby="newRoomModalTitle">
+    <h3 id="newRoomModalTitle">新建研讨议题</h3>
+    <label>议题标题
+      <input id="newTitle" placeholder="例如：优化美术动作表与色板一致性管线" />
+    </label>
+    <label>绑定目标工作区（可选）
+      <div style="display:flex;gap:6px;">
+        <input id="newWorkspace" style="flex:1;" placeholder="例如：D:\GitWarehouse\WYGameFactory（留空则为纯方案讨论）" />
+        <button class="btn small ghost hidden" id="btnPickNewWorkspace" type="button">选择…</button>
+      </div>
+    </label>
+    <label>背景说明（可选）
+      <textarea id="newDesc" rows="3" placeholder="简述背景、目标或约束条件..."></textarea>
+    </label>
+    <div class="modal-actions">
+      <button class="btn ghost" id="btnCancelNew" type="button">取消</button>
+      <button class="btn primary" id="btnConfirmNew" type="button">创建并进入</button>
+    </div>
+  </dialog>
+
+  <!-- 全局 API 设置弹窗 -->
+  <dialog class="modal-card" id="settingsModal" closedby="any" aria-labelledby="settingsModalTitle">
+    <h3 id="settingsModalTitle">全局 API 设置（可选）</h3>
+    <p class="hint">若使用本机 CLI（Antigravity / Kimi Code / Claude Code / Codex），无需配置 API Key。</p>
+    <label>Anthropic Base URL
+      <input id="cfgBaseUrl" placeholder="https://api.anthropic.com" />
+    </label>
+    <label>Anthropic API Key（留空保持不变）
+      <input id="cfgApiKey" type="password" placeholder="sk-ant-..." />
+    </label>
+    <label>OpenAI 兼容 Base URL
+      <input id="cfgChatBaseUrl" placeholder="https://api.deepseek.com/v1" />
+    </label>
+    <label>OpenAI 兼容 API Key（留空保持不变）
+      <input id="cfgChatApiKey" type="password" placeholder="sk-..." />
+    </label>
+    <div class="modal-actions">
+      <button class="btn ghost" id="btnCancelSettings" type="button">取消</button>
+      <button class="btn primary" id="btnSaveSettings" type="button">保存设置</button>
+    </div>
+  </dialog>
+
+  <!-- 未保存配置确认弹窗 -->
+  <dialog class="modal-card" id="unsavedModal" closedby="any" aria-labelledby="unsavedModalTitle">
+    <h3 id="unsavedModalTitle">参会 AI 配置尚未保存</h3>
+    <p class="hint" id="unsavedModalDesc">你修改了参会 AI 配置但尚未点击保存，是否立即应用并保存最新配置？</p>
+    <div class="modal-actions">
+      <button class="btn ghost" id="btnUnsavedCancel" type="button">取消</button>
+      <button class="btn danger-ghost" id="btnUnsavedDiscard" type="button">放弃修改</button>
+      <button class="btn primary" id="btnUnsavedApply" type="button">应用并保存</button>
+    </div>
+  </dialog>
+
+  <!-- 会话右键上下文菜单 -->
+  <div class="context-menu hidden" id="roomContextMenu" role="menu">
+    <button class="ctx-item" data-action="rename" type="button"><span class="ctx-ico">✏️</span><span>重命名</span></button>
+    <button class="ctx-item" data-action="pin" type="button"><span class="ctx-ico">📌</span><span id="ctxPinLabel">置顶会话</span></button>
+    <button class="ctx-item" data-action="category" type="button"><span class="ctx-ico">🏷️</span><span>设置分类…</span></button>
+    <button class="ctx-item" data-action="archive" type="button"><span class="ctx-ico">📦</span><span id="ctxArchiveLabel">归档会话</span></button>
+    <div class="ctx-sep"></div>
+    <button class="ctx-item danger" data-action="delete" type="button"><span class="ctx-ico">🗑️</span><span>删除会话</span></button>
+  </div>
+
+  <!-- 重命名弹窗 -->
+  <dialog class="modal-card modal-sm" id="renameModal" closedby="any" aria-labelledby="renameModalTitle">
+    <h3 id="renameModalTitle">重命名会话</h3>
+    <label>会话名称
+      <input id="renameInput" maxlength="120" placeholder="输入新的会话名称..." />
+    </label>
+    <div class="modal-actions">
+      <button class="btn ghost" id="btnCancelRename" type="button">取消</button>
+      <button class="btn primary" id="btnConfirmRename" type="button">保存</button>
+    </div>
+  </dialog>
+
+  <!-- 设置分类弹窗 -->
+  <dialog class="modal-card modal-sm" id="categoryModal" closedby="any" aria-labelledby="categoryModalTitle">
+    <h3 id="categoryModalTitle">设置会话分类</h3>
+    <label>分类名称（留空可清除分类）
+      <input id="categoryInput" maxlength="30" placeholder="例如：美术管线、架构评审、Bug 排查" />
+    </label>
+    <div class="cat-chips-wrap hidden" id="catChipsWrap">
+      <div class="cat-chips-title">已有分类</div>
+      <div class="cat-chips" id="catChips"></div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn ghost" id="btnClearCategory" type="button">清除分类</button>
+      <button class="btn ghost" id="btnCancelCategory" type="button">取消</button>
+      <button class="btn primary" id="btnConfirmCategory" type="button">确定</button>
+    </div>
+  </dialog>
+
+  <!-- 新建任务单弹窗 -->
+  <dialog class="modal-card modal-sm" id="newTaskModal" closedby="any" aria-labelledby="newTaskModalTitle">
+    <h3 id="newTaskModalTitle">新建实施任务单（Task）</h3>
+    <p class="hint">拆分为独立任务单后，旧任务可标为「已完成」封存，新任务只落地增量共识，避免 AI 重复返工。</p>
+    <label>任务标题
+      <input id="newTaskTitle" maxlength="80" placeholder="例如：Task #2 · 修复验收 4 项 P0 缺陷" />
+    </label>
+    <div class="modal-actions">
+      <button class="btn ghost" id="btnCancelNewTask" type="button">取消</button>
+      <button class="btn primary" id="btnConfirmNewTask" type="button">创建任务单</button>
+    </div>
+  </dialog>
+
+  <!-- 挑几条总结弹窗 -->
+  <dialog class="modal-card" id="pickBriefModal" closedby="any" aria-labelledby="pickBriefTitle">
+    <h3 id="pickBriefTitle">☑️ 选择要让裁判总结的发言</h3>
+    <p class="hint">勾选你希望裁判对比或提炼的发言条目，系统将仅把这些条目发给裁判生成 300~550 字精简简报。</p>
+    <div class="pick-brief-toolbar">
+      <span class="hint" id="pickBriefCount">已选 0 条</span>
+      <div style="display:flex;gap:6px;">
+        <button class="btn small ghost" id="btnPickBriefAll" type="button">全选</button>
+        <button class="btn small ghost" id="btnPickBriefNone" type="button">清空</button>
+      </div>
+    </div>
+    <div class="pick-brief-list" id="pickBriefList"></div>
+    <div class="modal-actions">
+      <button class="btn ghost" id="btnCancelPickBrief" type="button">取消</button>
+      <button class="btn judge" id="btnConfirmPickBrief" type="button">⚖️ 开始总结</button>
+    </div>
+  </dialog>
+
+  <!-- 通用暗色确认弹窗（替代系统 confirm） -->
+  <dialog class="modal-card modal-sm confirm-modal" id="confirmModal" closedby="any" aria-labelledby="confirmModalTitle">
+    <div class="confirm-head">
+      <div class="confirm-icon" id="confirmModalIcon">🚀</div>
+      <h3 id="confirmModalTitle">确认操作</h3>
+    </div>
+    <p class="confirm-desc" id="confirmModalDesc"></p>
+    <div class="confirm-meta hidden" id="confirmModalMeta"></div>
+    <div class="modal-actions">
+      <button class="btn ghost" id="btnConfirmCancel" type="button">取消</button>
+      <button class="btn primary" id="btnConfirmOk" type="button">确定</button>
+    </div>
+  </dialog>
+
+  <!-- 截图灯箱预览 -->
+  <dialog class="lightbox-modal" id="lightboxModal" closedby="any" aria-label="查看大图">
+    <button type="button" class="lightbox-close" id="btnCloseLightbox" title="关闭 (Esc)" aria-label="关闭大图预览">×</button>
+    <button type="button" class="lightbox-nav prev hidden" id="btnLightboxPrev" title="上一张 (←)" aria-label="上一张">‹</button>
+    <img class="lightbox-img" id="lightboxImg" alt="" />
+    <button type="button" class="lightbox-nav next hidden" id="btnLightboxNext" title="下一张 (→)" aria-label="下一张">›</button>
+    <div class="lightbox-caption" id="lightboxCaption"></div>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" popover="manual"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
