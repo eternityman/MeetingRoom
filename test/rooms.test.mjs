@@ -529,7 +529,7 @@ test('on-demand judge brief supports latest, picked, and all scopes and synthesi
     const latestCall = seen[seen.length - 1];
     assert.equal(latestCall.isJudgeBrief, true);
     assert.equal(latestCall.msgTexts.length, 1);
-    assert.match(latestCall.msgTexts[0], /挑刺与风险审查者/);
+    assert.match(latestCall.msgTexts[0], /风险与漏洞审查官/);
 
     // 2. Picked brief: only sees specifically chosen primaryMsg
     const resPicked = await fetch(`${srv.base}/api/rooms/${roomId}/messages/stream`, {
@@ -636,6 +636,89 @@ test('meeting skills injection and multi-task isolation within a room', async ()
     const del = await srv.req(`/api/rooms/${roomId}/tasks/${t2Id}`, { method: 'DELETE' });
     assert.equal(del.status, 200);
     assert.equal(del.body.room.tasks.length, 1);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('per-task consensus isolation, clear decisions, auto-synthesize, and specified message synthesize', async () => {
+  const synthPrompts = [];
+  const srv = await startTestServer({
+    llmFactory: participant => ({
+      async chat({ system, messages }) {
+        if (system.includes('MODE:synthesize-spec')) {
+          synthPrompts.push(String(messages?.[0]?.content || ''));
+          return { content: [{ type: 'text', text: '# 自动提炼规格\n- OK' }], model: 'm' };
+        }
+        if (system.includes('MODE:meetingroom-judge-brief')) {
+          return { content: [{ type: 'text', text: '裁判最终简报结论：采用方案 B' }], model: 'm' };
+        }
+        return { content: [{ type: 'text', text: `[${participant.roleName}] 讨论内容` }], model: 'm' };
+      },
+    }),
+  });
+
+  try {
+    const created = await srv.req('/api/rooms', {
+      method: 'POST',
+      body: JSON.stringify({ title: '共识与自动提炼测试' }),
+    });
+    const roomId = created.body.room.id;
+
+    // 1. Debate + Judge brief
+    const chat = await srv.req(`/api/rooms/${roomId}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ text: '方案 A 还是方案 B？', target: 'both' }),
+    });
+    const primaryMsg = chat.body.room.messages.find(m => m.role === 'primary');
+
+    await fetch(`${srv.base}/api/rooms/${roomId}/messages/stream`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ judgeBrief: true, briefScope: 'all' }),
+    }).then(r => r.text());
+
+    const afterJudge = (await srv.req(`/api/rooms/${roomId}`)).body.room;
+    const judgeMsg = afterJudge.messages.find(m => m.role === 'judge');
+    assert.ok(judgeMsg);
+
+    // 2. Synthesize without selecting any consensus (auto mode should pick judge brief)
+    const autoSynth = await srv.req(`/api/rooms/${roomId}/spec/synthesize`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    assert.equal(autoSynth.status, 200);
+    assert.equal(autoSynth.body.sourceMode, 'auto');
+    assert.match(synthPrompts[0], /裁判最终简报结论：采用方案 B/);
+
+    // 3. Mark primaryMsg as consensus on Task #1, then create Task #2 -> Task #2 starts with 0 selected
+    await srv.req(`/api/rooms/${roomId}/messages/${primaryMsg.id}/decision`, {
+      method: 'POST',
+      body: JSON.stringify({ decision: true }),
+    });
+    const t2 = await srv.req(`/api/rooms/${roomId}/tasks`, {
+      method: 'POST',
+      body: JSON.stringify({ title: 'Task #2 · 新增量' }),
+    });
+    assert.equal(t2.status, 200);
+    assert.equal(t2.body.room.messages.filter(m => m.decision).length, 0);
+
+    // 4. Synthesize directly from specified judgeMsg
+    const specSynth = await srv.req(`/api/rooms/${roomId}/spec/synthesize`, {
+      method: 'POST',
+      body: JSON.stringify({ messageIds: [judgeMsg.id] }),
+    });
+    assert.equal(specSynth.status, 200);
+    assert.equal(specSynth.body.sourceMode, 'specified');
+    assert.equal(specSynth.body.room.messages.filter(m => m.decision).length, 1);
+
+    // 5. Clear decisions with one click
+    const cleared = await srv.req(`/api/rooms/${roomId}/decisions/clear`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    assert.equal(cleared.status, 200);
+    assert.equal(cleared.body.room.messages.filter(m => m.decision).length, 0);
   } finally {
     await srv.close();
   }

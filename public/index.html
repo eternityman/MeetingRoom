@@ -115,7 +115,7 @@
             </div>
 
             <div class="participant-card">
-              <div class="p-title">审查 / 挑刺 AI（Peer）</div>
+              <div class="p-title">风险与漏洞审查 AI（Peer）</div>
               <div class="p-grid">
                 <label>引擎
                   <select id="p2Provider"></select>
@@ -125,7 +125,7 @@
                   <input id="p2ModelCustom" class="hidden" placeholder="输入自定义模型 ID" style="margin-top:4px;" />
                 </label>
                 <label>角色名
-                  <input id="p2RoleName" placeholder="如：挑刺与风险审查者" />
+                  <input id="p2RoleName" placeholder="如：风险与漏洞审查官" />
                 </label>
                 <label>自定义 Base URL（可选）
                   <input id="p2BaseUrl" placeholder="仅 OpenAI/Ollama/WorkBuddy" />
@@ -160,6 +160,7 @@
 
             <div class="p-actions">
               <span class="dirty-hint hidden" id="participantsDirtyHint">检测到未保存的参会配置修改</span>
+              <button class="btn ghost small" id="btnResetRoleDefaults" type="button" title="将当前议题的三位 AI 角色名与职责恢复为系统推荐默认值">恢复默认职责</button>
               <button class="btn primary small" id="btnSaveParticipants">保存参会配置</button>
             </div>
           </div>
@@ -185,9 +186,9 @@
                   </label>
                   <span class="image-count-hint hidden" id="imageCountHint"></span>
                   <select id="targetSelect" class="target-select">
-                    <option value="both">双 AI 依次发言（主方案 → 挑刺审查）</option>
+                    <option value="both">双 AI 依次发言（主方案 → 风险审查）</option>
                     <option value="primary">仅主方案 AI 发言</option>
-                    <option value="peer">仅审查 AI 发言</option>
+                    <option value="peer">仅风险审查 AI 发言</option>
                     <option value="judge">仅裁判总结 AI 发言</option>
                   </select>
                   <select id="composerFxSelect" class="target-select fx-select" title="切换输入框氛围粒子特效" aria-label="输入框氛围特效">
@@ -249,18 +250,29 @@
                   <button type="button" class="decision-tab active" id="tabDecSelected" data-mode="selected">已选共识 <span id="tabDecSelectedNum">0</span></button>
                   <button type="button" class="decision-tab" id="tabDecAll" data-mode="all">全部发言 <span id="tabDecAllNum">0</span></button>
                 </div>
-                <button type="button" class="decision-collapse-btn" id="btnToggleDecisionList" title="折叠/展开共识清单">▾</button>
+                <div class="decision-head-actions">
+                  <button type="button" class="decision-clear-btn hidden" id="btnClearDecisions" title="一键清空当前任务已勾选的所有共识">🧹 清空</button>
+                  <button type="button" class="decision-collapse-btn" id="btnToggleDecisionList" title="折叠/展开共识来源清单">展开 ▸</button>
+                </div>
               </div>
               <div class="decision-list" id="decisionList"></div>
             </div>
 
-            <textarea class="spec-editor" id="specEditor" placeholder="在左侧勾选 AI 发言为「共识」，然后点击「提炼执行规格」，这里会生成可直接交给 Coding Agent 实施的标准 Markdown Spec..."></textarea>
-
-            <div class="spec-actions">
-              <button class="btn small ghost" id="btnSaveSpecDraft">保存草稿</button>
-              <button class="btn small primary" id="btnSaveSpecDisk">落盘到工作区 docs/specs/</button>
-              <button class="btn small accent" id="btnCopyHandoff">复制交接 Prompt</button>
-              <button class="btn small ghost hidden" id="btnRevealSpec">打开所在目录</button>
+            <div class="spec-doc-box">
+              <div class="spec-doc-bar">
+                <div class="spec-mode-tabs">
+                  <button type="button" class="spec-mode-tab active" id="btnSpecModePreview">预览</button>
+                  <button type="button" class="spec-mode-tab" id="btnSpecModeEdit">编辑</button>
+                </div>
+                <div class="spec-doc-tools">
+                  <button class="btn tiny ghost" id="btnSaveSpecDraft" title="保存当前规格草稿">保存</button>
+                  <button class="btn tiny ghost" id="btnSaveSpecDisk" title="将规格文档落盘到工作区 docs/specs/">落盘</button>
+                  <button class="btn tiny ghost" id="btnCopyHandoff" title="复制交接 Prompt 粘贴给外部 Coding Agent">复制 Prompt</button>
+                  <button class="btn tiny ghost hidden" id="btnRevealSpec" title="在资源管理器中打开已落盘的规格文件">打开目录</button>
+                </div>
+              </div>
+              <div class="spec-preview md-body" id="specPreview"></div>
+              <textarea class="spec-editor hidden" id="specEditor" placeholder="点击右上角「提炼执行规格」（免勾选，自动取最新讨论），或在裁判总结卡片上直接点「📋 生成任务规格」..."></textarea>
             </div>
 
             <div class="dispatch-box">

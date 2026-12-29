@@ -28,8 +28,8 @@ const DEFAULT_PRIMARY_ROLE = {
   rolePrompt: '负责给出清晰、可落地、结构化的技术或产品方案，明确取舍、改动范围与实施步骤。',
 };
 const DEFAULT_PEER_ROLE = {
-  roleName: '挑刺与风险审查者',
-  rolePrompt: '负责质疑假设、指出遗漏与边界风险、核对目标工作区的真实代码现状，不盲从附和，明确指出哪些内容尚未落地或存在隐患。',
+  roleName: '风险与漏洞审查官',
+  rolePrompt: '负责从真实代码与业务逻辑出发做风险把控与漏洞排查，重点关注：逻辑漏洞、边界条件、并发与状态一致性、安全及回归风险，以及与目标工作区源码不符的假设。不要为了挑刺而挑刺——若主方案合理且无阻塞隐患，应直接明确「无阻塞漏洞，可放行」；发现问题时按「阻塞漏洞 / 边界风险 / 可选建议」分级列出。',
 };
 const DEFAULT_JUDGE_ROLE = {
   roleName: '中立裁判与总结者',
@@ -202,7 +202,23 @@ export function createRoomRoutes({ store, cfg, httpErr, readJson, llmFactory }) 
     if (room.activeTaskId && !room.tasks.some(t => t.id === room.activeTaskId)) {
       room.activeTaskId = room.tasks[room.tasks.length - 1]?.id || '';
     }
+    for (const t of room.tasks) {
+      if (!Array.isArray(t.selectedMessageIds)) {
+        t.selectedMessageIds = Array.isArray(t.sourceMessageIds) ? [...t.sourceMessageIds] : [];
+      }
+    }
     return room;
+  }
+
+  function syncDecisionsFromTask(room, task) {
+    const idSet = new Set(Array.isArray(task?.selectedMessageIds) ? task.selectedMessageIds : []);
+    for (const m of room.messages || []) {
+      if (!['primary', 'peer', 'judge'].includes(m.role)) continue;
+      const on = idSet.has(m.id);
+      m.decision = on;
+      if (!on) m.decisionAt = null;
+      else if (!m.decisionAt) m.decisionAt = now();
+    }
   }
 
   function ensureActiveTask(room, { taskId = '', defaultTitle = '' } = {}) {
@@ -219,6 +235,7 @@ export function createRoomRoutes({ store, cfg, httpErr, readJson, llmFactory }) 
         savedPath: '',
         handoffPrompt: '',
         sourceMessageIds: [],
+        selectedMessageIds: (room.messages || []).filter(m => m.decision && !m.error).map(m => m.id),
         executor: 'primary',
         createdAt: now(),
         updatedAt: now(),
@@ -474,6 +491,7 @@ export function createRoomRoutes({ store, cfg, httpErr, readJson, llmFactory }) 
           if (found) {
             r.activeTaskId = found.id;
             mirrorTaskToSpec(r, found);
+            syncDecisionsFromTask(r, found);
           }
         }
         if (b.category !== undefined) r.category = str(b.category).slice(0, 30);
@@ -723,11 +741,38 @@ export function createRoomRoutes({ store, cfg, httpErr, readJson, llmFactory }) 
     ['POST', /^\/api\/rooms\/([^/]+)\/messages\/([^/]+)\/decision$/, async ({ req, m }) => {
       const b = await readJson(req);
       const room = await store.updateRoom(m[1], r => {
+        withJudge(r);
         const msg = r.messages.find(x => x.id === m[2]);
         if (!msg) throw httpErr('消息不存在', 404);
         if (!['primary', 'peer', 'judge'].includes(msg.role)) throw httpErr('只有 AI 回复可标记为共识', 400);
         msg.decision = b.decision === true;
         msg.decisionAt = msg.decision ? now() : null;
+        const activeTask = r.tasks.find(t => t.id === r.activeTaskId);
+        if (activeTask) {
+          const set = new Set(Array.isArray(activeTask.selectedMessageIds) ? activeTask.selectedMessageIds : []);
+          if (msg.decision) set.add(msg.id);
+          else set.delete(msg.id);
+          activeTask.selectedMessageIds = [...set];
+          activeTask.updatedAt = now();
+        }
+      });
+      return { room };
+    }],
+
+    ['POST', /^\/api\/rooms\/([^/]+)\/decisions\/clear$/, async ({ m }) => {
+      const room = await store.updateRoom(m[1], r => {
+        withJudge(r);
+        for (const msg of r.messages || []) {
+          if (msg.decision) {
+            msg.decision = false;
+            msg.decisionAt = null;
+          }
+        }
+        const activeTask = r.tasks.find(t => t.id === r.activeTaskId);
+        if (activeTask) {
+          activeTask.selectedMessageIds = [];
+          activeTask.updatedAt = now();
+        }
       });
       return { room };
     }],
@@ -738,22 +783,48 @@ export function createRoomRoutes({ store, cfg, httpErr, readJson, llmFactory }) 
       const b = await readJson(req).catch(() => ({}));
       const room = withJudge(store.get(id));
       if (!room) throw httpErr('研讨室不存在', 404);
-      const decisions = (room.messages || []).filter(x => x.decision && !x.error && x.text);
-      if (!decisions.length) throw httpErr('请先勾选至少一条 AI 发言为「共识」', 400);
+
+      const aiMsgs = (room.messages || []).filter(x => ['primary', 'peer', 'judge'].includes(x.role) && !x.error && x.text);
+      let sourceMode = 'selected';
+      let decisions = [];
+
+      const specifiedIds = Array.isArray(b.messageIds) ? b.messageIds.map(str).filter(Boolean) : [];
+      if (specifiedIds.length) {
+        const idSet = new Set(specifiedIds);
+        decisions = aiMsgs.filter(x => idSet.has(x.id));
+        sourceMode = 'specified';
+      } else {
+        decisions = aiMsgs.filter(x => x.decision);
+        if (!decisions.length) {
+          // 智能自动选取：优先最近一条裁判简报及其之后的 AI 发言；否则取最近 6 条 AI 发言
+          let lastJudgeIdx = -1;
+          for (let i = aiMsgs.length - 1; i >= 0; i--) {
+            if (aiMsgs[i].role === 'judge') { lastJudgeIdx = i; break; }
+          }
+          decisions = lastJudgeIdx >= 0 ? aiMsgs.slice(lastJudgeIdx) : aiMsgs.slice(-6);
+          sourceMode = 'auto';
+        }
+      }
+      if (!decisions.length) throw httpErr('当前还没有 AI 发言，请先展开讨论再提炼执行规格', 400);
 
       running.add(id);
       try {
         const useBy = ['primary', 'peer', 'judge'].includes(b.by) ? b.by : 'judge';
         const participant = room[useBy] || room.primary;
         const llm = clientFor(participant);
+        const sourceIntro = sourceMode === 'specified'
+          ? '以下是用户指定的讨论结论/裁判简报，请将其整合成一份清晰、无歧义、可直接交给 Coding Agent 实施的标准 Markdown 执行规格（Spec）：'
+          : sourceMode === 'auto'
+            ? '以下是系统自动选取的最近一轮讨论/裁判简报（按时间顺序）。请以**最新达成的最终结论**为准，自动忽略早期已被推翻或否决的旧方案，整合成一份清晰、无歧义、可直接交给 Coding Agent 实施的标准 Markdown 执行规格（Spec）：'
+            : '以下是用户在研讨室中已确认勾选的共识条目，请整合成一份清晰、无歧义、可直接交给 Coding Agent 实施的标准 Markdown 执行规格（Spec）：';
         const prompt = [
           `议题：《${room.title}》`,
           `目标工作区：${room.workspace || '（未绑定本地工作区）'}`,
           room.description ? `议题背景：${room.description}` : '',
           '',
-          '以下是用户在研讨室中已确认勾选的共识条目，请整合成一份清晰、无歧义、可直接交给 Coding Agent 实施的标准 Markdown 执行规格（Spec）：',
+          sourceIntro,
           '',
-          ...decisions.map((d, i) => `### 已确认共识 ${i + 1}（${d.label || d.role}）\n${d.text.slice(0, 6000)}`),
+          ...decisions.map((d, i) => `### 来源条目 ${i + 1}（${d.label || d.role}）\n${d.text.slice(0, 6000)}`),
         ].filter(Boolean).join('\n');
 
         const res = await llm.chat({
@@ -777,12 +848,16 @@ export function createRoomRoutes({ store, cfg, httpErr, readJson, llmFactory }) 
           const task = ensureActiveTask(r, { taskId: str(b.taskId), defaultTitle: str(b.taskTitle) });
           task.specMarkdown = markdown;
           task.sourceMessageIds = decisions.map(d => d.id);
+          if (sourceMode === 'specified') {
+            task.selectedMessageIds = decisions.map(d => d.id);
+            syncDecisionsFromTask(r, task);
+          }
           task.updatedAt = now();
           task.handoffPrompt = buildHandoffPrompt({ ...r, spec: { markdown } }, task.savedPath || '');
           mirrorTaskToSpec(r, task);
           if (r.status === 'discussing') r.status = 'spec_ready';
         });
-        return { room: updated };
+        return { room: updated, sourceMode, usedCount: decisions.length };
       } finally {
         running.delete(id);
       }
@@ -795,6 +870,7 @@ export function createRoomRoutes({ store, cfg, httpErr, readJson, llmFactory }) 
         const idx = r.tasks.length + 1;
         const tId = `t_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`;
         const title = str(b.title).slice(0, 80) || `Task #${idx} · 增量任务`;
+        const selectedIds = Array.isArray(b.selectedMessageIds) ? b.selectedMessageIds.map(str).filter(Boolean) : [];
         const task = {
           id: tId,
           title,
@@ -803,6 +879,7 @@ export function createRoomRoutes({ store, cfg, httpErr, readJson, llmFactory }) 
           savedPath: '',
           handoffPrompt: '',
           sourceMessageIds: Array.isArray(b.sourceMessageIds) ? b.sourceMessageIds.map(str).filter(Boolean) : [],
+          selectedMessageIds: selectedIds,
           executor: b.executor === 'peer' ? 'peer' : 'primary',
           createdAt: now(),
           updatedAt: now(),
@@ -811,6 +888,7 @@ export function createRoomRoutes({ store, cfg, httpErr, readJson, llmFactory }) 
         r.tasks.push(task);
         r.activeTaskId = tId;
         mirrorTaskToSpec(r, task);
+        syncDecisionsFromTask(r, task);
       });
       return { room };
     }],
@@ -849,8 +927,13 @@ export function createRoomRoutes({ store, cfg, httpErr, readJson, llmFactory }) 
         if (r.activeTaskId === m[2]) {
           const next = r.tasks[Math.max(0, idx - 1)] || r.tasks[0] || null;
           r.activeTaskId = next ? next.id : '';
-          if (next) mirrorTaskToSpec(r, next);
-          else r.spec = { markdown: '', updatedAt: '', savedPath: '', handoffPrompt: '', sourceMessageIds: [] };
+          if (next) {
+            mirrorTaskToSpec(r, next);
+            syncDecisionsFromTask(r, next);
+          } else {
+            r.spec = { markdown: '', updatedAt: '', savedPath: '', handoffPrompt: '', sourceMessageIds: [] };
+            syncDecisionsFromTask(r, null);
+          }
         }
       });
       return { room };

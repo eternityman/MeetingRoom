@@ -82,7 +82,8 @@ const state = {
   showArchived: false,
   ctxRoomId: '',
   decisionListMode: 'selected', // 'selected' | 'all'
-  decisionListCollapsed: false,
+  decisionListCollapsed: true,
+  specViewMode: 'preview', // 'preview' | 'edit'
   roomTasks: new Map(), // roomId -> { busy, kind, thinking, celebrateUntil, participants }
   specDrafts: new Map(), // roomId -> 未保存的 Spec 文本
 };
@@ -927,7 +928,7 @@ function renderMessages({ forceScroll = false } = {}) {
                 <span class="char-tag">${escapeHtml(ch.name)} · ${escapeHtml(ch.title)}</span>
                 <span class="msg-meta-text">${escapeHtml(meta)}</span>
               </div>
-              ${!m.error ? `<button class="decision-btn ${m.decision ? 'active' : ''}" data-msg-id="${m.id}" data-val="${m.decision ? '0' : '1'}">${m.decision ? '✓ 已选共识' : '+ 标为共识'}</button>` : ''}
+              ${!m.error ? `<div class="msg-head-actions">${m.role === 'judge' ? `<button class="quick-spec-btn" data-quick-spec-id="${m.id}" title="直接以这条裁判简报生成右侧当前任务的执行规格">📋 生成任务规格</button>` : ''}<button class="decision-btn ${m.decision ? 'active' : ''}" data-msg-id="${m.id}" data-val="${m.decision ? '0' : '1'}">${m.decision ? '✓ 已选共识' : '+ 标为共识'}</button></div>` : ''}
             </div>
             ${bodyHtml}
             ${imgs ? `<div class="msg-images">${imgs}</div>` : ''}
@@ -984,6 +985,9 @@ function renderMessages({ forceScroll = false } = {}) {
   box.querySelectorAll('.decision-btn').forEach(btn => {
     btn.addEventListener('click', () => toggleDecision(btn.dataset.msgId, btn.dataset.val === '1'));
   });
+  box.querySelectorAll('.quick-spec-btn').forEach(btn => {
+    btn.addEventListener('click', () => synthesizeSpec({ messageIds: [btn.dataset.quickSpecId], triggerBtn: btn }));
+  });
   box.querySelectorAll('.code-copy').forEach(btn => {
     btn.addEventListener('click', async () => {
       try {
@@ -1024,7 +1028,7 @@ function updateSpecDirtyUi() {
   const saveBtn = $('btnSaveSpecDraft');
   if (saveBtn) {
     saveBtn.classList.toggle('spec-dirty-btn', dirty);
-    saveBtn.textContent = dirty ? '● 保存草稿' : '保存草稿';
+    saveBtn.textContent = dirty ? '● 保存' : '保存';
   }
 }
 
@@ -1049,7 +1053,10 @@ function renderDecisionList() {
   $('tabDecSelected')?.classList.toggle('active', state.decisionListMode === 'selected');
   $('tabDecAll')?.classList.toggle('active', state.decisionListMode === 'all');
   if ($('btnToggleDecisionList')) {
-    $('btnToggleDecisionList').textContent = state.decisionListCollapsed ? '▸' : '▾';
+    $('btnToggleDecisionList').textContent = state.decisionListCollapsed ? '展开 ▸' : '收起 ▾';
+  }
+  if ($('btnClearDecisions')) {
+    $('btnClearDecisions').classList.toggle('hidden', selected.length === 0);
   }
   listEl.classList.toggle('hidden', state.decisionListCollapsed);
   if (state.decisionListCollapsed) return;
@@ -1058,7 +1065,7 @@ function renderDecisionList() {
   if (!items.length) {
     listEl.innerHTML = state.decisionListMode === 'all'
       ? '<div class="decision-empty">暂无 AI 发言</div>'
-      : '<div class="decision-empty">尚未勾选共识，可切到「全部发言」快速勾选</div>';
+      : '<div class="decision-empty">未手动勾选（点「提炼执行规格」将自动取最新讨论，或切到「全部发言」精确挑选）</div>';
     return;
   }
 
@@ -1128,6 +1135,7 @@ function renderTaskStrip() {
           body: JSON.stringify({ activeTaskId: tid }),
         });
         state.room = room;
+        renderMessages();
         renderSpecPane();
       } catch (e) { toast(e.message); }
     });
@@ -1137,11 +1145,39 @@ function renderTaskStrip() {
   $('activeTaskStatus').value = activeTask.status || 'todo';
 }
 
+function setSpecViewMode(mode) {
+  state.specViewMode = mode === 'edit' ? 'edit' : 'preview';
+  $('btnSpecModePreview')?.classList.toggle('active', state.specViewMode === 'preview');
+  $('btnSpecModeEdit')?.classList.toggle('active', state.specViewMode === 'edit');
+  $('specPreview')?.classList.toggle('hidden', state.specViewMode !== 'preview');
+  $('specEditor')?.classList.toggle('hidden', state.specViewMode !== 'edit');
+  if (state.specViewMode === 'preview') renderSpecPreview();
+}
+
+function renderSpecPreview() {
+  const preview = $('specPreview');
+  const editor = $('specEditor');
+  if (!preview || !editor) return;
+  const md = String(editor.value || '').trim();
+  if (!md) {
+    preview.innerHTML = `
+      <div class="spec-preview-empty">
+        <div>当前任务还没有执行规格</div>
+        <div>可直接点右上角 <b>「提炼执行规格」</b>（免勾选，自动取最新讨论）<br/>或在裁判简报卡片上点 <b>「📋 生成任务规格」</b></div>
+      </div>
+    `;
+    return;
+  }
+  preview.innerHTML = renderMarkdown(md);
+}
+
 function renderSpecPane() {
   const r = state.room;
   if (!r) return;
   const decisions = (r.messages || []).filter(m => m.decision && !m.error);
-  $('decisionSummary').textContent = `已勾选 ${decisions.length} 条共识`;
+  $('decisionSummary').textContent = decisions.length
+    ? `已手动指定 ${decisions.length} 条共识`
+    : '自动取最新讨论（免勾选）';
   $('specBadge').textContent = String(decisions.length);
   renderTaskStrip();
   renderDecisionList();
@@ -1149,6 +1185,7 @@ function renderSpecPane() {
   const nextValue = draft !== undefined ? draft : (r.spec?.markdown || '');
   const editor = $('specEditor');
   if (editor.value !== nextValue) editor.value = nextValue;
+  setSpecViewMode(state.specViewMode);
   updateSpecDirtyUi();
   const metaLines = [];
   if (r.spec?.updatedAt) metaLines.push(`最近提炼/保存：${r.spec.updatedAt.replace('T', ' ').slice(0, 19)}`);
@@ -1203,6 +1240,7 @@ function renderPendingImages() {
       : `截图 ${count}/${MAX_IMAGES}`;
   }
   document.querySelector('.upload-btn')?.classList.toggle('at-limit', state.pendingImages.length >= MAX_IMAGES);
+  requestAnimationFrame(() => window.dispatchEvent(new Event('mr:composer-layout')));
 }
 
 function renderActiveRoom({ forceScroll = false } = {}) {
@@ -1305,6 +1343,71 @@ function watchRemoteBusyRoom(roomId) {
   setTimeout(poll, 2500);
 }
 
+async function clearDecisions() {
+  const roomId = state.activeId;
+  if (!roomId) return;
+  try {
+    const { room } = await api(`/api/rooms/${roomId}/decisions/clear`, { method: 'POST', body: JSON.stringify({}) });
+    if (state.activeId === roomId) {
+      state.room = room;
+      renderMessages();
+      renderSpecPane();
+    }
+    await refreshRooms();
+    toast('已清空当前任务勾选的共识');
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+async function synthesizeSpec({ messageIds = null, triggerBtn = null } = {}) {
+  const roomId = state.activeId;
+  const synthBtn = $('btnSynthesize');
+  if (!roomId || synthBtn?.disabled) return;
+  if (getRoomTask(roomId)?.busy) return toast('当前研讨室正忙，请稍后再提炼');
+  if (synthBtn) {
+    synthBtn.disabled = true;
+    synthBtn.textContent = '提炼中...';
+  }
+  const origTriggerText = triggerBtn ? triggerBtn.textContent : '';
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = '生成中…';
+  }
+  try {
+    const payload = Array.isArray(messageIds) && messageIds.length ? { messageIds } : {};
+    const { room, sourceMode, usedCount } = await api(`/api/rooms/${roomId}/spec/synthesize`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    state.specDrafts.delete(roomId);
+    if (state.activeId === roomId) {
+      state.room = room;
+      state.specViewMode = 'preview';
+      setSpecOpen(true);
+      renderActiveRoom();
+    }
+    await refreshRooms();
+    const tip = sourceMode === 'specified'
+      ? '已基于该裁判简报生成执行规格'
+      : sourceMode === 'auto'
+        ? `已自动基于最近 ${usedCount || 1} 条讨论提炼执行规格`
+        : `已基于勾选的 ${usedCount || 1} 条共识提炼执行规格`;
+    toast(tip);
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    if (synthBtn) {
+      synthBtn.disabled = false;
+      synthBtn.textContent = '提炼执行规格';
+    }
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = origTriggerText;
+    }
+  }
+}
+
 async function toggleDecision(msgId, decision) {
   const roomId = state.activeId;
   if (!roomId) return;
@@ -1330,7 +1433,7 @@ async function toggleDecision(msgId, decision) {
   }
 }
 
-async function uploadImageFile(file) {
+async function uploadImageFile(file, preReadDataUrl = '') {
   const roomId = state.activeId;
   if (!roomId) return false;
   if (state.pendingImages.length + state.pendingUploads >= MAX_IMAGES) {
@@ -1340,7 +1443,7 @@ async function uploadImageFile(file) {
   state.pendingUploads++;
   renderPendingImages();
   try {
-    const dataUrl = await new Promise((resolve, reject) => {
+    const dataUrl = preReadDataUrl || await new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(reader.result);
       reader.onerror = reject;
@@ -1637,6 +1740,7 @@ function stepLightbox(delta) {
 function setupComposerFx() {
   const canvas = $('composerFxCanvas');
   const box = $('composerBox');
+  const input = $('msgInput');
   const sel = $('composerFxSelect');
   if (!canvas || !box || !sel) return;
 
@@ -1650,6 +1754,12 @@ function setupComposerFx() {
   let pile = [];
   const PILE_STEP = 4;
   const GROUND_Y = 78; // 紧贴 textarea 顶部边框线
+
+  const syncPosition = () => {
+    if (!input) return;
+    const topOffset = input.offsetTop - GROUND_Y;
+    canvas.style.top = `${topOffset}px`;
+  };
 
   const initPile = () => {
     const n = Math.max(8, Math.ceil((width || 600) / PILE_STEP) + 1);
@@ -1719,6 +1829,7 @@ function setupComposerFx() {
   };
 
   const resize = () => {
+    syncPosition();
     const rect = canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
     dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -1934,9 +2045,14 @@ function setupComposerFx() {
   };
 
   if (typeof ResizeObserver !== 'undefined') {
-    new ResizeObserver(() => { if (mode !== 'none') resize(); }).observe(box);
+    const ro = new ResizeObserver(() => { if (mode !== 'none') resize(); });
+    ro.observe(box);
+    if (input) ro.observe(input);
+    const pendingEl = $('pendingImages');
+    if (pendingEl) ro.observe(pendingEl);
   }
   window.addEventListener('resize', () => { if (mode !== 'none') resize(); });
+  window.addEventListener('mr:composer-layout', () => { if (mode !== 'none') syncPosition(); });
   sel.onchange = () => {
     mode = validModes.has(sel.value) ? sel.value : 'none';
     localStorage.setItem('mr_composer_fx', mode);
@@ -1945,7 +2061,10 @@ function setupComposerFx() {
   start();
 }
 
+let eventsBound = false;
 function bindEvents() {
+  if (eventsBound) return;
+  eventsBound = true;
   setupSidebarResizer();
   setupSpecResizer();
   setupComposerFx();
@@ -2051,9 +2170,10 @@ function bindEvents() {
         body: JSON.stringify({ title }),
       });
       state.room = room;
+      renderMessages();
       renderSpecPane();
       await refreshRooms();
-      toast('已创建新任务单，可勾选增量共识并提炼规格');
+      toast('已创建新任务单（已自动清空旧勾选），可直接提炼规格或挑选共识');
     } catch (e) { toast(e.message); }
   };
   $('btnConfirmNewTask').onclick = submitNewTask;
@@ -2093,6 +2213,7 @@ function bindEvents() {
       state.specDrafts.delete(state.activeId);
       const { room } = await api(`/api/rooms/${state.activeId}/tasks/${tid}`, { method: 'DELETE' });
       state.room = room;
+      renderMessages();
       renderSpecPane();
       await refreshRooms();
       toast('任务单已删除');
@@ -2168,6 +2289,25 @@ function bindEvents() {
   ]) {
     $(fieldId).addEventListener('input', checkParticipantsDirty);
   }
+
+  $('btnResetRoleDefaults').onclick = () => {
+    const defs = state.meta?.defaults;
+    if (!defs) return;
+    if (defs.primary) {
+      $('p1RoleName').value = defs.primary.roleName || '';
+      $('p1RolePrompt').value = defs.primary.rolePrompt || '';
+    }
+    if (defs.peer) {
+      $('p2RoleName').value = defs.peer.roleName || '';
+      $('p2RolePrompt').value = defs.peer.rolePrompt || '';
+    }
+    if (defs.judge) {
+      $('p3RoleName').value = defs.judge.roleName || '';
+      $('p3RolePrompt').value = defs.judge.rolePrompt || '';
+    }
+    checkParticipantsDirty();
+    toast('已填入推荐默认职责，点击「保存参会配置」生效');
+  };
 
   $('btnSaveParticipants').onclick = async () => {
     try {
@@ -2321,8 +2461,17 @@ function bindEvents() {
       sendStreamMessage({ text: $('msgInput').value });
     }
   });
-  let lastPasteSig = '';
+  let lastPasteContentSigs = [];
   let lastPasteAt = 0;
+  let isPastingImages = false;
+  const readFileAsDataUrl = file => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+  const isGenericClipName = name => !name || /^(image|clipboard|blob|pasted|screenshot)(\.\w+)?$/i.test(String(name).trim());
+
   $('msgInput').addEventListener('paste', async e => {
     const rawFiles = e.clipboardData?.files?.length
       ? [...e.clipboardData.files].filter(f => String(f.type || '').startsWith('image/'))
@@ -2332,34 +2481,59 @@ function bindEvents() {
           .filter(Boolean);
     if (!rawFiles.length) return;
     e.preventDefault();
+    if (isPastingImages) return;
+    isPastingImages = true;
 
-    // 去重：Windows 剪贴板经常把同一张截图重复放入 items/files（或极短时间内触发两次 paste）
-    const seen = new Set();
-    const files = [];
-    for (const f of rawFiles) {
-      const sig = `${f.name || 'clip'}:${f.size}:${f.type}`;
-      if (seen.has(sig)) continue;
-      seen.add(sig);
-      files.push(f);
-    }
-    const batchSig = files.map(f => `${f.size}:${f.type}`).join('|');
-    const nowTs = Date.now();
-    if (batchSig && batchSig === lastPasteSig && nowTs - lastPasteAt < 600) return;
-    lastPasteSig = batchSig;
-    lastPasteAt = nowTs;
-
-    let added = 0;
-    for (const file of files) {
-      try {
-        const res = await uploadImageFile(file);
-        if (res === 'limit') break;
-        if (res) added++;
-      } catch (err) {
-        toast(err.message);
-        break;
+    try {
+      // Windows 剪贴板复制单张截图时，常同时提供多种 MIME 副本（如 image/png + image/jpeg 或 image/bmp）
+      // 若全部是通用剪贴板文件名（image.png / clipboard.png / 空），仅保留 1 张（优先 png）
+      let candidates = rawFiles;
+      if (rawFiles.length > 1 && rawFiles.every(f => isGenericClipName(f.name))) {
+        const preferred = rawFiles.find(f => f.type === 'image/png') || rawFiles[0];
+        candidates = [preferred];
       }
+
+      // 元数据初筛
+      const seenMeta = new Set();
+      const files = [];
+      for (const f of candidates) {
+        const sig = `${f.name || 'clip'}:${f.size}:${f.type}`;
+        if (seenMeta.has(sig)) continue;
+        seenMeta.add(sig);
+        files.push(f);
+      }
+
+      // 内容级去重（防止不同格式/短时间双触发 paste 粘贴两张相同图片）
+      const nowTs = Date.now();
+      const recentSet = nowTs - lastPasteAt < 1500 ? new Set(lastPasteContentSigs) : new Set();
+      const batchContentSet = new Set();
+      const nextRecentSigs = [];
+      let added = 0;
+
+      for (const file of files) {
+        try {
+          const dataUrl = await readFileAsDataUrl(file);
+          if (!dataUrl) continue;
+          const contentSig = `${dataUrl.length}:${dataUrl.slice(0, 96)}:${dataUrl.slice(-96)}`;
+          if (batchContentSet.has(contentSig) || recentSet.has(contentSig)) continue;
+          batchContentSet.add(contentSig);
+          nextRecentSigs.push(contentSig);
+          const res = await uploadImageFile(file, dataUrl);
+          if (res === 'limit') break;
+          if (res) added++;
+        } catch (err) {
+          toast(err.message);
+          break;
+        }
+      }
+      if (nextRecentSigs.length) {
+        lastPasteContentSigs = nextRecentSigs;
+        lastPasteAt = Date.now();
+      }
+      if (added) toast(added > 1 ? `已粘贴 ${added} 张截图` : '已粘贴截图');
+    } finally {
+      isPastingImages = false;
     }
-    if (added) toast(added > 1 ? `已粘贴 ${added} 张截图` : '已粘贴截图');
   });
   $('fileInput').onchange = async e => {
     for (const file of [...(e.target.files || [])]) {
@@ -2395,32 +2569,22 @@ function bindEvents() {
     updateSpecDirtyUi();
   });
 
-  $('tabDecSelected').onclick = () => { state.decisionListMode = 'selected'; renderDecisionList(); };
-  $('tabDecAll').onclick = () => { state.decisionListMode = 'all'; renderDecisionList(); };
-  $('btnToggleDecisionList').onclick = () => { state.decisionListCollapsed = !state.decisionListCollapsed; renderDecisionList(); };
-
-  $('btnSynthesize').onclick = async () => {
-    const roomId = state.activeId;
-    if (!roomId || $('btnSynthesize').disabled) return;
-    if (getRoomTask(roomId)?.busy) return toast('当前研讨室正忙，请稍后再提炼');
-    $('btnSynthesize').disabled = true;
-    $('btnSynthesize').textContent = '提炼中...';
-    try {
-      const { room } = await api(`/api/rooms/${roomId}/spec/synthesize`, { method: 'POST', body: JSON.stringify({}) });
-      state.specDrafts.delete(roomId);
-      if (state.activeId === roomId) {
-        state.room = room;
-        setSpecOpen(true);
-        renderActiveRoom();
-      }
-      await refreshRooms();
-      toast('执行规格已提炼完成');
-    } catch (e) { toast(e.message); }
-    finally {
-      $('btnSynthesize').disabled = false;
-      $('btnSynthesize').textContent = '提炼执行规格';
-    }
+  $('tabDecSelected').onclick = () => {
+    state.decisionListMode = 'selected';
+    state.decisionListCollapsed = false;
+    renderDecisionList();
   };
+  $('tabDecAll').onclick = () => {
+    state.decisionListMode = 'all';
+    state.decisionListCollapsed = false;
+    renderDecisionList();
+  };
+  $('btnToggleDecisionList').onclick = () => { state.decisionListCollapsed = !state.decisionListCollapsed; renderDecisionList(); };
+  $('btnClearDecisions').onclick = () => clearDecisions();
+  $('btnSpecModePreview').onclick = () => setSpecViewMode('preview');
+  $('btnSpecModeEdit').onclick = () => { setSpecViewMode('edit'); $('specEditor')?.focus(); };
+
+  $('btnSynthesize').onclick = () => synthesizeSpec();
 
   $('btnSaveSpecDraft').onclick = async () => {
     const roomId = state.activeId;
@@ -2687,5 +2851,4 @@ async function init() {
   else renderActiveRoom();
 }
 
-init().catch(e => toast(`初始化失败：${e.message}`));
 init().catch(e => toast(`初始化失败：${e.message}`));
